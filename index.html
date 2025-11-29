@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>图片批量调宽 1400 - BatchResize</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              850: '#151f32',
+            }
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    }
+  </script>
+  <!-- JSZip & FileSaver (用于打包 ZIP 与下载) -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>
+
+  <style>
+    body {
+      background-color: #020617;
+      color: #e2e8f0;
+    }
+    /* 滚动条美化 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #020617;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+  </style>
+</head>
+<body class="min-h-screen font-sans">
+  <div class="max-w-3xl mx-auto px-4 py-10 md:py-16">
+    <!-- Header -->
+    <header class="text-center mb-10 space-y-4">
+      <div class="inline-flex items-center justify-center px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-xs text-blue-200 mb-2">
+        <span class="mr-1">⚡️</span> 本地浏览器完成处理 · 不上传服务器
+      </div>
+      <h1 class="text-2xl md:text-3xl font-bold text-slate-50">
+        图片批量调宽 <span class="text-blue-400">1400px</span>
+      </h1>
+      <p class="text-slate-400 text-sm md:text-base">
+        支持 PNG / JPG / WEBP，自动等比例缩放，文件名追加 <code class="bg-slate-900 px-1.5 py-0.5 rounded text-xs">14</code> 后缀。
+      </p>
+    </header>
+
+    <!-- 状态 / 按钮条 -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+      <div id="statusText" class="text-xs text-slate-400">
+        还没有添加图片。
+      </div>
+      <div class="flex flex-wrap gap-2 justify-end">
+        <button
+          id="btnProcess"
+          class="px-3 py-1.5 text-xs md:text-sm rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-400 transition-colors flex items-center gap-1"
+        >
+          <span>▶</span><span>开始处理</span>
+        </button>
+        <button
+          id="btnDownloadZip"
+          class="px-3 py-1.5 text-xs md:text-sm rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 transition-colors flex items-center gap-1"
+        >
+          <span>⬇</span><span>下载全部 ZIP</span>
+        </button>
+        <button
+          id="btnClear"
+          class="px-3 py-1.5 text-xs md:text-sm rounded-lg bg-slate-800 hover:bg-slate-700 transition-colors flex items-center gap-1"
+        >
+          <span>🗑</span><span>清空列表</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 错误提示 -->
+    <div id="errorBox" class="hidden mb-4 rounded-lg border border-rose-500/40 bg-rose-950/60 text-rose-100 px-4 py-3 text-sm"></div>
+
+    <!-- 拖拽区域 -->
+    <div
+      id="dropZone"
+      class="relative border border-dashed border-slate-700 rounded-2xl bg-slate-900/60 hover:bg-slate-900/80 transition-colors p-8 mb-6 cursor-pointer"
+    >
+      <input
+        id="fileInput"
+        type="file"
+        accept="image/*"
+        multiple
+        class="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+      />
+      <div class="flex flex-col items-center justify-center text-center pointer-events-none">
+        <div class="mb-4">
+          <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center text-blue-400 text-2xl">
+            ⬆
+          </div>
+        </div>
+        <h2 class="text-lg md:text-xl font-semibold text-slate-100 mb-2">
+          拖拽图片到这里，或点击选择文件
+        </h2>
+        <p class="text-xs md:text-sm text-slate-400">
+          单次最多处理 <span class="font-semibold text-slate-200">20</span> 张图片。
+          <br class="hidden md:block" />
+          处理完成后可单张下载或打包下载 ZIP。
+        </p>
+      </div>
+    </div>
+
+    <!-- 图片列表 -->
+    <section
+      id="listSection"
+      class="hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-4 md:p-5"
+    >
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold text-slate-100">处理队列</h3>
+        <span id="summaryText" class="text-xs text-slate-500"></span>
+      </div>
+      <div
+        id="imageList"
+        class="space-y-3 max-h-[420px] overflow-y-auto pr-1"
+      ></div>
+    </section>
+
+    <!-- 底部说明 -->
+    <footer class="mt-8 text-center text-slate-600 text-xs">
+      单次最多处理 20 张图片 · 输出宽度固定为 1400px，自动按比例缩放高度。<br />
+      文件名自动追加后缀 <span class="text-slate-300 font-mono">14</span>，例如：<span class="font-mono">IMG_001.jpg → IMG_00114.jpg</span>
+    </footer>
+  </div>
+
+  <script>
+    // ---------------- 配置 ----------------
+    const MAX_BATCH_SIZE = 20;
+    const TARGET_WIDTH = 1400;
+
+    // ---------------- 状态 ----------------
+    let images = []; // { id, file, originalName, newName, status, blob, url, originalSize, newSize, width, height, errorMessage }
+    let isProcessing = false;
+
+    // ---------------- DOM 获取 ----------------
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const statusText = document.getElementById('statusText');
+    const summaryText = document.getElementById('summaryText');
+    const listSection = document.getElementById('listSection');
+    const imageList = document.getElementById('imageList');
+    const errorBox = document.getElementById('errorBox');
+    const btnProcess = document.getElementById('btnProcess');
+    const btnDownloadZip = document.getElementById('btnDownloadZip');
+    const btnClear = document.getElementById('btnClear');
+
+    // ---------------- 工具函数 ----------------
+    function showError(message) {
+      errorBox.textContent = message;
+      errorBox.classList.remove('hidden');
+    }
+
+    function clearError() {
+      errorBox.textContent = '';
+      errorBox.classList.add('hidden');
+    }
+
+    function formatBytes(bytes, decimals = 1) {
+      if (!+bytes) return '0 B';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    function updateStatus() {
+      const total = images.length;
+      const completed = images.filter(i => i.status === 'completed').length;
+      const processing = images.filter(i => i.status === 'processing').length;
+
+      if (total === 0) {
+        statusText.textContent = '还没有添加图片。';
+      } else if (isProcessing) {
+        statusText.textContent = `正在处理 ${processing} 张图片，已完成 ${completed} / ${total}。`;
+      } else if (completed === total) {
+        statusText.textContent = `全部处理完成，共 ${total} 张图片。`;
+      } else {
+        statusText.textContent = `已添加 ${total} 张图片，已完成 ${completed} 张。`;
+      }
+
+      if (total > 0) {
+        const totalOriginal = images.reduce((sum, i) => sum + (i.originalSize || 0), 0);
+        const totalNew = images.reduce((sum, i) => sum + (i.newSize || 0), 0);
+        const completedCount = completed;
+        summaryText.textContent =
+          `共 ${total} 张 · 原始 ${formatBytes(totalOriginal)}`
+          + (completedCount > 0 ? ` · 已压缩 ${formatBytes(totalNew)}` : '');
+      } else {
+        summaryText.textContent = '';
+      }
+
+      // 按钮状态
+      btnProcess.disabled = isProcessing || images.length === 0 || images.every(i => i.status !== 'pending');
+      const hasCompleted = images.some(i => i.status === 'completed' && i.blob);
+      btnDownloadZip.disabled = !hasCompleted;
+    }
+
+    function renderList() {
+      if (images.length === 0) {
+        listSection.classList.add('hidden');
+        imageList.innerHTML = '';
+        updateStatus();
+        return;
+      }
+
+      listSection.classList.remove('hidden');
+      imageList.innerHTML = '';
+
+      images.forEach(img => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-3 rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5 text-xs';
+
+        // 左侧：缩略图 + 文本
+        const left = document.createElement('div');
+        left.className = 'flex items-center gap-3 min-w-0';
+
+        const thumbWrapper = document.createElement('div');
+        thumbWrapper.className = 'w-12 h-12 flex-shrink-0 bg-slate-950 rounded-lg overflow-hidden flex items-center justify-center border border-slate-800 text-slate-600';
+        if (img.url) {
+          const thumbImg = document.createElement('img');
+          thumbImg.src = img.url;
+          thumbImg.alt = 'thumbnail';
+          thumbImg.className = 'w-full h-full object-cover';
+          thumbWrapper.appendChild(thumbImg);
+        } else {
+          thumbWrapper.textContent = '预览';
+        }
+
+        const info = document.createElement('div');
+        info.className = 'flex flex-col min-w-0';
+
+        const nameLine = document.createElement('div');
+        nameLine.className = 'flex items-center gap-2';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'font-medium text-slate-100 truncate max-w-[210px] md:max-w-xs';
+        nameSpan.title = img.newName || img.originalName;
+        nameSpan.textContent = img.status === 'completed' ? img.newName : img.originalName;
+
+        const statusTag = document.createElement('span');
+        statusTag.className = 'px-1.5 py-0.5 rounded-full border text-[10px]';
+        if (img.status === 'pending') {
+          statusTag.textContent = '等待中';
+          statusTag.classList.add('border-slate-600', 'text-slate-400', 'bg-slate-900');
+        } else if (img.status === 'processing') {
+          statusTag.textContent = '处理中';
+          statusTag.classList.add('border-blue-500/60', 'text-blue-300', 'bg-blue-950/60');
+        } else if (img.status === 'completed') {
+          statusTag.textContent = '完成';
+          statusTag.classList.add('border-emerald-500/60', 'text-emerald-300', 'bg-emerald-950/60');
+        } else {
+          statusTag.textContent = '失败';
+          statusTag.classList.add('border-rose-500/60', 'text-rose-300', 'bg-rose-950/60');
+        }
+
+        nameLine.appendChild(nameSpan);
+        nameLine.appendChild(statusTag);
+
+        const detailLine = document.createElement('div');
+        detailLine.className = 'flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500';
+
+        const sizeSpan = document.createElement('span');
+        sizeSpan.textContent = formatBytes(img.originalSize);
+        detailLine.appendChild(sizeSpan);
+
+        if (img.status === 'completed') {
+          const arrow = document.createElement('span');
+          arrow.textContent = '→';
+          const newSizeSpan = document.createElement('span');
+          newSizeSpan.className = 'text-emerald-400';
+          newSizeSpan.textContent = formatBytes(img.newSize);
+          const dimSpan = document.createElement('span');
+          dimSpan.textContent = `${img.width}x${img.height}`;
+          dimSpan.className = 'text-slate-400';
+
+          detailLine.appendChild(arrow);
+          detailLine.appendChild(newSizeSpan);
+          detailLine.appendChild(document.createTextNode(' · '));
+          detailLine.appendChild(dimSpan);
+        }
+
+        if (img.status === 'error' && img.errorMessage) {
+          const errSpan = document.createElement('span');
+          errSpan.className = 'text-rose-400';
+          errSpan.textContent = `错误：${img.errorMessage}`;
+          detailLine.appendChild(document.createTextNode(' · '));
+          detailLine.appendChild(errSpan);
+        }
+
+        info.appendChild(nameLine);
+        info.appendChild(detailLine);
+
+        left.appendChild(thumbWrapper);
+        left.appendChild(info);
+
+        // 右侧：操作 / 图标
+        const right = document.createElement('div');
+        right.className = 'flex items-center gap-2 flex-shrink-0';
+
+        if (img.status === 'processing') {
+          const loading = document.createElement('div');
+          loading.className = 'flex items-center gap-1 text-blue-300';
+          loading.innerHTML = '<span class="animate-spin">⏳</span><span class="hidden sm:inline">处理中</span>';
+          right.appendChild(loading);
+        } else if (img.status === 'completed') {
+          const done = document.createElement('span');
+          done.className = 'text-emerald-400 hidden sm:inline';
+          done.textContent = '已完成';
+          right.appendChild(done);
+
+          const btn = document.createElement('button');
+          btn.className = 'px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs flex items-center gap-1';
+          btn.innerHTML = '<span>⬇</span><span class="hidden sm:inline">下载</span>';
+          btn.addEventListener('click', () => {
+            if (img.blob) {
+              saveAs(img.blob, img.newName || img.originalName);
+            }
+          });
+          right.appendChild(btn);
+        } else if (img.status === 'error') {
+          const fail = document.createElement('span');
+          fail.className = 'text-rose-400';
+          fail.textContent = '失败';
+          right.appendChild(fail);
+        } else {
+          const wait = document.createElement('span');
+          wait.className = 'text-slate-500 hidden sm:inline';
+          wait.textContent = '等待处理';
+          right.appendChild(wait);
+        }
+
+        row.appendChild(left);
+        row.appendChild(right);
+        imageList.appendChild(row);
+      });
+
+      updateStatus();
+    }
+
+    function addFiles(fileList) {
+      clearError();
+      const files = Array.from(fileList).filter(f => f.type.startsWith('image/'));
+
+      if (files.length === 0) {
+        showError('请选择图片文件（PNG/JPG/WEBP 等）。');
+        return;
+      }
+
+      if (images.length + files.length > MAX_BATCH_SIZE) {
+        showError(`单次最多处理 ${MAX_BATCH_SIZE} 张图片，请先清空或减少数量。`);
+        return;
+      }
+
+      files.forEach((file, index) => {
+        images.push({
+          id: Date.now().toString() + '-' + index + '-' + Math.random().toString(16).slice(2),
+          file,
+          originalName: file.name,
+          newName: '',
+          status: 'pending',
+          blob: null,
+          url: URL.createObjectURL(file),
+          originalSize: file.size,
+          newSize: 0,
+          width: 0,
+          height: 0,
+          errorMessage: ''
+        });
+      });
+
+      renderList();
+      updateStatus();
+    }
+
+    function resizeImage(file, targetWidth) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.readAsDataURL(file);
+
+        reader.onload = event => {
+          const img = new Image();
+          img.onload = () => {
+            const ratio = img.width > 0 ? targetWidth / img.width : 1;
+            const targetHeight = Math.round(img.height * ratio);
+
+            const canvas = document.createElement('canvas');
+            canvas.width = targetWidth;
+            canvas.height = targetHeight;
+
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('无法获取 Canvas 上下文'));
+              return;
+            }
+
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+            const mimeType = file.type || 'image/jpeg';
+            const quality = 0.92;
+
+            canvas.toBlob(
+              blob => {
+                if (!blob) {
+                  reject(new Error('Canvas 转换失败'));
+                  return;
+                }
+
+                const parts = file.name.split('.');
+                let ext = parts.pop();
+                const baseName = parts.join('.');
+                if (!ext) ext = 'jpg';
+
+                const newName = baseName + '14.' + ext;
+                const url = URL.createObjectURL(blob);
+
+                resolve({
+                  newName,
+                  blob,
+                  url,
+                  newSize: blob.size,
+                  width: targetWidth,
+                  height: targetHeight
+                });
+              },
+              mimeType,
+              quality
+            );
+          };
+
+          img.onerror = () => reject(new Error('图片加载失败'));
+          img.src = event.target.result;
+        };
+
+        reader.onerror = () => reject(new Error('文件读取失败'));
+      });
+    }
+
+    async function processQueue() {
+      if (isProcessing) return;
+      if (images.length === 0) return;
+
+      clearError();
+      isProcessing = true;
+      updateStatus();
+      renderList();
+
+      for (let i = 0; i < images.length; i++) {
+        const item = images[i];
+        if (item.status === 'completed' || item.status === 'error') continue;
+
+        item.status = 'processing';
+        renderList();
+
+        try {
+          const result = await resizeImage(item.file, TARGET_WIDTH);
+          // 释放旧 URL，换成新图的 URL
+          if (item.url) {
+            URL.revokeObjectURL(item.url);
+          }
+          item.newName = result.newName;
+          item.blob = result.blob;
+          item.url = result.url;
+          item.newSize = result.newSize;
+          item.width = result.width;
+          item.height = result.height;
+          item.status = 'completed';
+        } catch (err) {
+          console.error(err);
+          item.status = 'error';
+          item.errorMessage = err && err.message ? err.message : '处理失败';
+        }
+
+        renderList();
+      }
+
+      isProcessing = false;
+      updateStatus();
+    }
+
+    function clearAll() {
+      images.forEach(i => {
+        if (i.url) URL.revokeObjectURL(i.url);
+      });
+      images = [];
+      isProcessing = false;
+      clearError();
+      renderList();
+    }
+
+    async function downloadAllZip() {
+      const completed = images.filter(i => i.status === 'completed' && i.blob);
+      if (completed.length === 0) {
+        showError('暂无已完成的图片可供打包下载。');
+        return;
+      }
+
+      const zip = new JSZip();
+      completed.forEach(img => {
+        zip.file(img.newName || img.originalName, img.blob);
+      });
+
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const filename = 'resized_1400_' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '') + '.zip';
+      saveAs(blob, filename);
+    }
+
+    // ---------------- 事件绑定 ----------------
+    dropZone.addEventListener('dragover', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.add('border-blue-500', 'bg-slate-900');
+    });
+
+    dropZone.addEventListener('dragleave', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.remove('border-blue-500', 'bg-slate-900');
+    });
+
+    dropZone.addEventListener('drop', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.remove('border-blue-500', 'bg-slate-900');
+      if (e.dataTransfer && e.dataTransfer.files) {
+        addFiles(e.dataTransfer.files);
+      }
+    });
+
+    fileInput.addEventListener('change', e => {
+      const files = e.target.files;
+      if (files && files.length > 0) {
+        addFiles(files);
+        fileInput.value = ''; // 允许重复选择同一批文件
+      }
+    });
+
+    btnProcess.addEventListener('click', () => {
+      processQueue();
+    });
+
+    btnClear.addEventListener('click', () => {
+      clearAll();
+    });
+
+    btnDownloadZip.addEventListener('click', () => {
+      downloadAllZip();
+    });
+
+    // 初始状态
+    updateStatus();
+  </script>
+</body>
+</html>
